@@ -112,3 +112,41 @@ def test_empty_project_html_report_displays_na_and_clear_message(tmp_path: Path)
     assert ">N/A<" in content
     assert "No supported source files were found." in content
     assert "100.0" not in content
+
+
+def test_persian_rtl_html_report_and_empty_state(tmp_path: Path) -> None:
+    repo = tmp_path / "fa_repo"
+    repo.mkdir()
+    (repo / "billing.py").write_text(
+        "# TODO: split VAT rules\n"
+        "def calc(x: int) -> int:\n"
+        "    if x > 10:\n"
+        "        return x * 2\n"
+        "    return x\n",
+        encoding="utf-8",
+    )
+
+    fa_html = tmp_path / "report-fa.html"
+    rc = main([str(repo), "--no-git", "--html", str(fa_html), "--html-lang", "fa", "--quiet"])
+    assert rc == 0
+
+    fa_text = fa_html.read_text(encoding="utf-8")
+    assert '<html lang="fa" dir="rtl">' in fa_text
+    assert "گزارش ریسک و سلامت پروژه CodePulse" in fa_text
+    assert "پیشنهادهای عملی برای بهبود" in fa_text
+    assert "سهم دقیق فاکتورها در امتیاز ریسک" in fa_text
+    assert fa_text.count("<svg") >= 3
+    assert not re.search(r'<(?:script|link|img)\b[^>]*(?:src|href)=["\']https?://', fa_text, re.I)
+
+    empty_dir = tmp_path / "empty_fa"
+    empty_dir.mkdir()
+    fa_empty_html = tmp_path / "empty-fa.html"
+    rc_empty = main(
+        [str(empty_dir), "--no-git", "--html", str(fa_empty_html), "--html-lang", "fa", "--quiet"]
+    )
+    assert rc_empty == 0
+    empty_text = fa_empty_html.read_text(encoding="utf-8")
+    assert '<html lang="fa" dir="rtl">' in empty_text
+    assert ">N/A<" in empty_text
+    assert "هیچ فایل منبع پشتیبانی‌شده‌ای یافت نشد." in empty_text
+    assert "100.0" not in empty_text

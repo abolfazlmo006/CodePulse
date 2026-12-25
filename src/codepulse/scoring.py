@@ -620,6 +620,7 @@ def analyze_project(
     since_days: int | None = None,
     extra_excludes: Sequence[str] = (),
     include_tests: bool = False,
+    include_generated: bool = False,
 ) -> ProjectReport:
     """Run full CodePulse discovery, static analysis, optional Git mining, and risk scoring."""
     root_path = Path(root).resolve()
@@ -627,6 +628,7 @@ def analyze_project(
         root_path,
         extra_excludes=extra_excludes,
         include_tests_in_sources=include_tests,
+        include_generated=include_generated,
     )
     static_files = analyze_project_files(discovered)
 

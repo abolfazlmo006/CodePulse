@@ -1,4 +1,4 @@
-"""Standalone HTML report generator with embedded headless Matplotlib SVG charts."""
+"""Standalone HTML report generator (English & Persian RTL) with embedded headless Matplotlib SVG charts."""
 
 from __future__ import annotations
 
@@ -33,6 +33,47 @@ _CATEGORY_LABELS: dict[str, str] = {
     "Coupling": "Est. Coupling (Heuristic)",
 }
 
+_FA_TIER_LABELS: dict[str, str] = {
+    "CRITICAL": "بحرانی",
+    "HIGH": "بالا",
+    "MODERATE": "متوسط",
+    "LOW": "پایین",
+}
+
+_FA_ARCHETYPES: dict[str, str] = {
+    "Bug Magnet": "جاذب باگ",
+    "Merge Conflict Hotspot": "مستعد تداخل ادغام",
+    "Refactoring Bottleneck": "گلوگاه بازآرایی",
+    "Maintenance Burden": "پرهزینه در نگهداری",
+    "Untested Risk Core": "هستهٔ پرریسک بدون تست",
+    "Elevated Complexity": "پیچیدگی بالا",
+}
+
+_FA_FACTOR_LABELS: dict[str, str] = {
+    "complexity": "پیچیدگی کد و عمق تودرتویی",
+    "size_structure": "اندازه و ساختار فایل",
+    "estimated_coupling": "تخمین وابستگی‌های داخلی (ابتکاری)",
+    "tech_debt": "بدهی فنی (TODO / FIXME)",
+    "test_gap": "فقدان فایل تست متناظر",
+    "change_frequency": "تواتر تغییرات و تعدد نویسندگان",
+    "code_churn": "نوسان و تغییرات کد (Churn)",
+    "bug_history": "سابقهٔ کامیت‌های رفع باگ",
+    "co_change": "وابستگی زمانی (تغییر هم‌زمان)",
+    "hotspot_synergy": "هم‌افزایی نقطهٔ داغ (پیچیدگی × تغییرات)",
+    "monolith_synergy": "هم‌افزایی فایل بزرگ بدون تست",
+}
+
+_FA_DEPENDENCY_NOTE = (
+    "وابستگی‌های داخلی، Fan-In و Fan-Out تخمین‌های ابتکاری مبتنی بر دستورات "
+    "import، using، package و namespace هستند (به‌ویژه در C# و Java تقریبی‌ترند) "
+    "و وزن محافظه‌کارانه‌ای در محاسبهٔ امتیاز ریسک دارند."
+)
+
+_FA_NO_FILES_SUMMARY = (
+    "هیچ فایل منبع پشتیبانی‌شده‌ای در این مسیر یافت نشد. "
+    "پسوندهای پشتیبانی‌شده: .py، .cs، .js، .jsx، .mjs، .cjs، .ts، .tsx و .java."
+)
+
 
 def _short_label(rel_path: str, max_len: int = 34) -> str:
     if len(rel_path) <= max_len:
@@ -51,10 +92,8 @@ def _fig_to_inline_svg(fig: Figure) -> str:
     FigureCanvasSVG(fig)
     fig.savefig(buf, format="svg", bbox_inches="tight")
     raw_svg = buf.getvalue()
-    # Strip XML declaration and DOCTYPE headers so SVG embeds cleanly in HTML5
     raw_svg = re.sub(r"<\?xml[^>]*\?>\s*", "", raw_svg)
     raw_svg = re.sub(r"<!DOCTYPE[^>]*>\s*", "", raw_svg, flags=re.DOTALL)
-    # Remove fixed width/height attributes on root <svg> so viewBox drives responsive sizing
     raw_svg = re.sub(
         r"(<svg\b[^>]*?)\s+width=\"[^\"]*\"",
         r"\1",
@@ -81,7 +120,13 @@ def _style_axes(ax) -> None:
     ax.set_axisbelow(True)
 
 
-def _chart_top_files_breakdown(files: list[FileRiskReport], top_n: int, has_git: bool) -> str:
+def _chart_top_files_breakdown(
+    files: list[FileRiskReport],
+    top_n: int,
+    has_git: bool,
+    *,
+    show_title: bool = True,
+) -> str:
     shown = list(reversed(files[: max(1, min(top_n, len(files)))]))
     height = max(3.2, 0.44 * len(shown) + 1.2)
     fig = Figure(figsize=(7.6, height), facecolor="#ffffff")
@@ -131,17 +176,18 @@ def _chart_top_files_breakdown(files: list[FileRiskReport], top_n: int, has_git:
     ax.set_yticks(y_positions)
     ax.set_yticklabels(labels, fontsize=8.5)
     ax.set_xlim(0, 108)
-    ax.set_xlabel("Explainable Risk Score Contributions (0–100)", fontsize=9.5, color="#334155")
-    ax.set_title(
-        "Top Riskiest Files — Score Breakdown by Factor Category",
-        fontsize=11,
-        fontweight="bold",
-        color="#0f172a",
-        pad=12,
-    )
+    ax.set_xlabel("Risk Score Contributions (0–100)", fontsize=9.5, color="#334155")
+    if show_title:
+        ax.set_title(
+            "Top Riskiest Files — Score Breakdown by Factor Category",
+            fontsize=11,
+            fontweight="bold",
+            color="#0f172a",
+            pad=12,
+        )
     ax.legend(
         loc="lower right",
-         frameon=True,
+        frameon=True,
         facecolor="#f8fafc",
         edgecolor="#e2e8f0",
         fontsize=8,
@@ -149,7 +195,12 @@ def _chart_top_files_breakdown(files: list[FileRiskReport], top_n: int, has_git:
     return _fig_to_inline_svg(fig)
 
 
-def _chart_hotspot_matrix(files: list[FileRiskReport], has_git: bool) -> str:
+def _chart_hotspot_matrix(
+    files: list[FileRiskReport],
+    has_git: bool,
+    *,
+    show_title: bool = True,
+) -> str:
     fig = Figure(figsize=(6.8, 4.4), facecolor="#ffffff")
     ax = fig.add_subplot(111)
     _style_axes(ax)
@@ -157,17 +208,14 @@ def _chart_hotspot_matrix(files: list[FileRiskReport], has_git: bool) -> str:
     xs = [float(f.static.cyclomatic_complexity) for f in files]
     if has_git:
         ys = [float(f.git.total_churn + f.git.commit_count * 10) for f in files]
-        y_label = "Evolutionary Activity (Churn + 10 × Commits)"
+        y_label = "Git Activity (Churn + 10 × Commits)"
         title = "Hotspot Quadrant: Complexity vs. Git Activity"
     else:
         ys = [float(f.static.code_lines) for f in files]
-        y_label = "File Size (Code Lines / SLOC)"
+        y_label = "File Size (SLOC)"
         title = "Static Hotspot Matrix: Complexity vs. File Size"
 
-    sizes = [
-        max(55.0, min(460.0, 45.0 + f.static.code_lines * 1.1))
-        for f in files
-    ]
+    sizes = [max(55.0, min(460.0, 45.0 + f.static.code_lines * 1.1)) for f in files]
     colors = [_TIER_COLORS.get(f.risk_tier, "#64748b") for f in files]
 
     ax.scatter(
@@ -198,20 +246,20 @@ def _chart_hotspot_matrix(files: list[FileRiskReport], has_git: bool) -> str:
             fontweight="bold" if fr.risk_tier in {"CRITICAL", "HIGH"} else "normal",
         )
 
-    ax.set_xlabel("Cyclomatic Complexity", fontsize=9.5, color="#334155")
+    ax.set_xlabel("Cyclomatic Complexity (CC)", fontsize=9.5, color="#334155")
     ax.set_ylabel(y_label, fontsize=9.5, color="#334155")
-    ax.set_title(title, fontsize=11, fontweight="bold", color="#0f172a", pad=12)
+    if show_title:
+        ax.set_title(title, fontsize=11, fontweight="bold", color="#0f172a", pad=12)
     return _fig_to_inline_svg(fig)
 
 
-def _chart_tiers_and_languages(report: ProjectReport) -> str:
+def _chart_tiers_and_languages(report: ProjectReport, *, show_title: bool = True) -> str:
     fig = Figure(figsize=(11.2, 3.6), facecolor="#ffffff")
     ax_tier = fig.add_subplot(121)
     ax_lang = fig.add_subplot(122)
     _style_axes(ax_tier)
     _style_axes(ax_lang)
 
-    # Left: Risk Tier counts
     tiers = ["CRITICAL", "HIGH", "MODERATE", "LOW"]
     counts = [sum(1 for f in report.files if f.risk_tier == t) for t in tiers]
     t_colors = [_TIER_COLORS[t] for t in tiers]
@@ -229,9 +277,9 @@ def _chart_tiers_and_languages(report: ProjectReport) -> str:
         )
     ax_tier.set_ylim(0, max(counts or [1]) * 1.25 + 0.8)
     ax_tier.set_ylabel("Files", fontsize=9, color="#334155")
-    ax_tier.set_title("Files by Risk Tier", fontsize=10.5, fontweight="bold", color="#0f172a")
+    if show_title:
+        ax_tier.set_title("Files by Risk Tier", fontsize=10.5, fontweight="bold", color="#0f172a")
 
-    # Right: Average & Max Risk by Language
     langs = list(report.language_summary.keys())
     avg_risks = [float(report.language_summary[l]["avg_risk_score"]) for l in langs]
     max_risks = [float(report.language_summary[l]["max_risk_score"]) for l in langs]
@@ -256,11 +304,96 @@ def _chart_tiers_and_languages(report: ProjectReport) -> str:
     ax_lang.set_xticklabels(langs, fontsize=8.5)
     ax_lang.set_ylim(0, 105)
     ax_lang.set_ylabel("Risk Score (0–100)", fontsize=9, color="#334155")
-    ax_lang.set_title("Risk Profile by Language", fontsize=10.5, fontweight="bold", color="#0f172a")
+    if show_title:
+        ax_lang.set_title("Risk Profile by Language", fontsize=10.5, fontweight="bold", color="#0f172a")
     ax_lang.legend(loc="upper right", fontsize=8, frameon=True, facecolor="#f8fafc")
 
     fig.subplots_adjust(wspace=0.26)
     return _fig_to_inline_svg(fig)
+
+
+def _fa_recommendations(
+    fr: FileRiskReport,
+    has_git: bool,
+    dep_pairs: set[tuple[str, str]],
+) -> list[str]:
+    """Generate localized Persian actionable improvement recommendations from file metrics."""
+    static = fr.static
+    git = fr.git
+    recs: list[str] = []
+
+    is_stub = (static.code_lines < 10 and static.cyclomatic_complexity <= 1) or (
+        PurePosixPath(static.rel_path).name.lower() in {"__init__.py", "index.ts", "index.js"}
+        and static.code_lines < 16
+        and static.cyclomatic_complexity <= 2
+    )
+
+    if not static.has_matching_test and not is_stub and (
+        static.cyclomatic_complexity >= 4 or static.code_lines >= 30 or git.bug_fix_commits >= 1
+    ):
+        stem = PurePosixPath(static.rel_path).stem
+        suggested_test = (
+            f"tests/test_{stem}.py"
+            if static.language == "Python"
+            else f"{stem}Tests.cs"
+            if static.language == "C#"
+            else f"{stem}.test.ts"
+            if static.language in {"TypeScript", "JavaScript"}
+            else f"{stem}Test.java"
+        )
+        recs.append(
+            f"پیش از بازآرایی، تست واحد خودکار (مثلاً <code dir='ltr'>{html.escape(suggested_test)}</code>) "
+            f"اضافه کنید؛ هم‌اکنون {static.cyclomatic_complexity} مسیر تصمیم‌گیری بدون فایل تست متناظر است."
+        )
+
+    if static.cyclomatic_complexity >= 18 or static.max_nesting_depth >= 4:
+        recs.append(
+            f"پیچیدگی شرطی را کاهش دهید (<span dir='ltr'>CC={static.cyclomatic_complexity}</span>، "
+            f"حداکثر عمق تودرتویی {static.max_nesting_depth}) با استفاده از Guard Clause، بازگشت زودهنگام یا تفکیک منطق."
+        )
+
+    if static.code_lines >= 260 or static.max_function_lines >= 65 or static.class_count >= 3:
+        recs.append(
+            f"این فایل بزرگ ({static.code_lines} خط کد، {static.function_count} تابع و بلندترین تابع "
+            f"{static.max_function_lines} خط) را به ماژول‌های کوچک‌تر با مسئولیت واحد تفکیک کنید."
+        )
+
+    if has_git and git.co_changed_with:
+        peer, shared, ratio = git.co_changed_with[0]
+        is_direct = (static.rel_path, peer) in dep_pairs or (peer, static.rel_path) in dep_pairs
+        kind = (
+            "رابط مشترک تخمینی"
+            if is_direct
+            else "وابستگی ضمنی پنهان (بدون import مستقیم تخمینی)"
+        )
+        recs.append(
+            f"وابستگی زمانی با <code dir='ltr'>{html.escape(peer)}</code> را بررسی کنید "
+            f"(تغییر هم‌زمان در {shared} کامیت با نرخ {ratio * 100:.0f}% — {kind}) و قرارداد مشترک را کپسوله کنید."
+        )
+
+    if has_git and git.bug_fix_commits >= 2:
+        recs.append(
+            f"بررسی ریشه‌ای در اولویت قرار گیرد: {git.bug_fix_commits} کامیت رفع باگ این فایل را لمس کرده است؛ "
+            "تست‌های رگرسیون برای مسیرهای خطای اخیر اضافه کنید."
+        )
+
+    if static.todo_markers:
+        first_m = static.todo_markers[0]
+        recs.append(
+            f"تعداد {len(static.todo_markers)} نشانگر بدهی فنی را تعیین تکلیف کنید "
+            f"(شروع از <code dir='ltr'>{html.escape(first_m.tag)}</code> در خط {first_m.line})."
+        )
+
+    if static.estimated_fan_in >= 4 and static.cyclomatic_complexity >= 12:
+        recs.append(
+            f"رابط عمومی این ماژول را پایدار نگه دارید: حدود {static.estimated_fan_in} فایل داخلی "
+            "(تخمین ابتکاری) به آن وابسته‌اند که شعاع اثر تغییرات را افزایش می‌دهد."
+        )
+
+    if not recs:
+        recs.append("ساختار ماژولار فعلی را حفظ کنید و همگام با تغییرات آینده، پوشش تست را به‌روز نگه دارید.")
+
+    return recs[:4]
 
 
 def write_html_report(
@@ -268,35 +401,79 @@ def write_html_report(
     output_path: Path | str,
     *,
     top_n: int = 12,
+    lang: str = "en",
 ) -> Path:
-    """Write a standalone, zero-CDN HTML report with embedded Matplotlib SVG charts."""
+    """Write a standalone, zero-CDN HTML report (English 'en' or Persian RTL 'fa') with embedded Matplotlib SVGs."""
+    norm_lang = lang.strip().lower()
+    if norm_lang not in {"en", "fa"}:
+        raise ValueError(f"Unsupported HTML report language: {lang!r}. Expected 'en' or 'fa'.")
+
+    is_fa = norm_lang == "fa"
     target = Path(output_path)
     target.parent.mkdir(parents=True, exist_ok=True)
 
     has_git = report.analysis_mode == "git+static"
-    mode_badge = (
-        f"Git + Static ({report.git_summary.commits_analyzed} commits, {report.git_summary.total_authors} authors)"
-        if has_git
-        else "Static Analysis Only (No Git commit history)"
-    )
+    if is_fa:
+        mode_badge = (
+            f"تحلیل Git + ایستا ({report.git_summary.commits_analyzed} کامیت، {report.git_summary.total_authors} نویسنده)"
+            if has_git
+            else "تحلیل صرفاً ایستا (بدون تاریخچهٔ Git)"
+        )
+    else:
+        mode_badge = (
+            f"Git + Static ({report.git_summary.commits_analyzed} commits, {report.git_summary.total_authors} authors)"
+            if has_git
+            else "Static Analysis Only (No Git commit history)"
+        )
 
     esc_project = html.escape(report.project_name)
     esc_root = html.escape(report.root_path)
     esc_gen = html.escape(report.generated_at_iso)
-    esc_dep_note = html.escape(report.dependency_note)
+    esc_dep_note = html.escape(_FA_DEPENDENCY_NOTE if is_fa else report.dependency_note)
+
+    html_lang_attr = "fa" if is_fa else "en"
+    html_dir_attr = "rtl" if is_fa else "ltr"
+    font_family = (
+        "'Vazirmatn', 'Tahoma', 'Segoe UI', system-ui, -apple-system, sans-serif"
+        if is_fa
+        else "'Segoe UI', system-ui, -apple-system, sans-serif"
+    )
+    text_align = "right" if is_fa else "left"
+    num_align = "left" if is_fa else "right"
+    detail_padding = "0.25rem 2.2rem 0.65rem 0.85rem" if is_fa else "0.25rem 0.85rem 0.65rem 2.2rem"
+    ul_padding = "padding-right: 1.2rem; padding-left: 0;" if is_fa else "padding-left: 1.2rem; padding-right: 0;"
+    notice_border = "border-right: 4px solid #f59e0b;" if is_fa else "border-left: 4px solid #f59e0b;"
 
     if not report.has_supported_files or report.health.overall_score is None:
+        empty_title = (
+            f"گزارش سلامت پروژه CodePulse — {esc_project}"
+            if is_fa
+            else f"CodePulse Project Health Report — {esc_project}"
+        )
+        empty_heading = (
+            "هیچ فایل منبع پشتیبانی‌شده‌ای یافت نشد."
+            if is_fa
+            else "No supported source files were found."
+        )
+        empty_body = html.escape(_FA_NO_FILES_SUMMARY if is_fa else report.health.summary)
+        lbl_health = "امتیاز سلامت پروژه:" if is_fa else "Project Health Score:"
+        lbl_grade = "رتبه:" if is_fa else "Grade:"
+        lbl_path = "مسیر:" if is_fa else "Path:"
+        lbl_mode = "حالت:" if is_fa else "Mode:"
+        lbl_gen = "زمان تولید:" if is_fa else "Generated:"
+
         empty_html = f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="{html_lang_attr}" dir="{html_dir_attr}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CodePulse Report — {esc_project}</title>
+  <title>{empty_title}</title>
   <style>
     body {{
-      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      font-family: {font_family};
       background: #f8fafc; color: #0f172a; margin: 0; padding: 2rem;
     }}
+    code {{ direction: ltr; unicode-bidi: isolate; }}
     .container {{ max-width: 920px; margin: 0 auto; }}
     .card {{
       background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px;
@@ -305,27 +482,27 @@ def write_html_report(
     .na-badge {{
       display: inline-block; background: #fef3c7; color: #92400e;
       font-weight: 700; padding: 0.35rem 0.85rem; border-radius: 999px;
-      font-size: 1.25rem;
+      font-size: 1.15rem; direction: ltr; unicode-bidi: isolate;
     }}
     .meta {{ color: #64748b; font-size: 0.9rem; margin-top: 0.5rem; }}
     .notice {{
       margin-top: 1.25rem; padding: 1rem 1.25rem; background: #fffbeb;
-      border-left: 4px solid #f59e0b; border-radius: 6px; color: #78350f;
+      {notice_border} border-radius: 6px; color: #78350f;
     }}
   </style>
 </head>
 <body>
   <div class="container">
     <div class="card">
-      <h1 style="margin: 0 0 0.5rem 0;">CodePulse Project Health Report — {esc_project}</h1>
-      <div class="meta">Path: <code>{esc_root}</code> &bull; Mode: {html.escape(mode_badge)} &bull; Generated: {esc_gen}</div>
+      <h1 style="margin: 0 0 0.5rem 0;">{empty_title}</h1>
+      <div class="meta">{lbl_path} <code dir="ltr">{esc_root}</code> &bull; {lbl_mode} {html.escape(mode_badge)} &bull; {lbl_gen} <span dir="ltr">{esc_gen}</span></div>
       <p style="margin-top: 1.25rem;">
-        <strong>Project Health Score:</strong> <span class="na-badge">N/A</span>
-        &nbsp;&nbsp;<strong>Grade:</strong> <span class="na-badge">N/A</span>
+        <strong>{lbl_health}</strong> <span class="na-badge">N/A</span>
+        &nbsp;&nbsp;<strong>{lbl_grade}</strong> <span class="na-badge">N/A</span>
       </p>
       <div class="notice">
-        <strong>No supported source files were found.</strong><br>
-        {html.escape(report.health.summary)}
+        <strong>{empty_heading}</strong><br>
+        {empty_body}
       </div>
     </div>
   </div>
@@ -342,9 +519,18 @@ def write_html_report(
     crit_n = sum(1 for f in report.files if f.risk_tier == "CRITICAL")
     high_n = sum(1 for f in report.files if f.risk_tier == "HIGH")
 
-    svg_breakdown = _chart_top_files_breakdown(report.files, top_n=top_n, has_git=has_git)
-    svg_matrix = _chart_hotspot_matrix(report.files, has_git=has_git)
-    svg_overview = _chart_tiers_and_languages(report)
+    dep_pairs: set[tuple[str, str]] = set()
+    for fr in report.files:
+        for tgt in fr.static.estimated_internal_dependencies:
+            dep_pairs.add((fr.rel_path, tgt))
+
+    # In Persian mode, display native browser-rendered RTL Persian headings above SVGs
+    # while keeping Matplotlib's internal tick/legend text crisp Latin/numeric (avoids broken RTL shaping in SVG).
+    svg_breakdown = _chart_top_files_breakdown(
+        report.files, top_n=top_n, has_git=has_git, show_title=not is_fa
+    )
+    svg_matrix = _chart_hotspot_matrix(report.files, has_git=has_git, show_title=not is_fa)
+    svg_overview = _chart_tiers_and_languages(report, show_title=not is_fa)
 
     grade_bg = {
         "A": "#16a34a",
@@ -354,39 +540,169 @@ def write_html_report(
         "F": "#dc2626",
     }.get(health.grade, "#64748b")
 
-    # Build co-change section if Git co-changes exist
+    if is_fa:
+        page_title = f"گزارش CodePulse — {esc_project}"
+        hero_h1 = f"گزارش ریسک و سلامت پروژه CodePulse — {esc_project}"
+        hero_summary = (
+            f"امتیاز سلامت پروژه {h_score:.1f} از ۱۰۰ (رتبه {health.grade}) در میان {len(report.files)} فایل منبع: "
+            f"{crit_n} فایل بحرانی و {high_n} فایل با ریسک بالا؛ "
+            f"{health.test_coverage_presence:.0f}% از خطوط کد غیربدیهی دارای فایل تست متناظر است."
+        )
+        lbl_root = "مسیر:"
+        lbl_mode = "حالت تحلیل:"
+        lbl_gen = "زمان تولید:"
+        lbl_proj_health = "سلامت کل پروژه"
+        lbl_grade_pill = f"رتبه {html.escape(health.grade)}"
+        lbl_sub_sloc = "سلامت وزنی بر اساس حجم کد (SLOC):"
+        lbl_sub_tail = "سلامت دهک بالای نقاط داغ (P90):"
+        lbl_sub_tests = "پوشش حضور فایل تست (SLOC):"
+        lbl_sub_hygiene = "بهداشت معماری و بدهی فنی:"
+        lbl_kpi_files = "فایل‌های منبع / تست"
+        lbl_kpi_tests_suffix = "فایل تست"
+        lbl_kpi_sloc = "مجموع خطوط کد (SLOC)"
+        lbl_kpi_hotspots = "نقاط داغ بحرانی / بالا"
+        lbl_kpi_high_suffix = "ریسک بالا"
+        lbl_kpi_test_cov = "پوشش حضور تست (SLOC)"
+        lbl_kpi_todos = "نشانگرهای TODO / FIXME"
+        chart1_header = "<h3 class='chart-heading'>پرریسک‌ترین فایل‌ها — تفکیک سهم عوامل امتیاز (۰ تا ۱۰۰)</h3>"
+        chart2_header = (
+            "<h3 class='chart-heading'>ماتریس نقاط داغ: پیچیدگی در برابر فعالیت Git</h3>"
+            if has_git
+            else "<h3 class='chart-heading'>ماتریس نقاط داغ ایستا: پیچیدگی در برابر اندازهٔ فایل (SLOC)</h3>"
+        )
+        chart3_header = "<h3 class='chart-heading'>توزیع فایل‌ها بر اساس سطح ریسک و پروفایل ریسک به تفکیک زبان</h3>"
+        lbl_dep_prefix = "* نکته دربارهٔ تخمین وابستگی‌ها:"
+        lbl_cochange_title = "نقاط داغ تغییر هم‌زمان (فایل‌هایی که مکرراً با هم ویرایش می‌شوند)"
+        lbl_col_fa = "فایل اول"
+        lbl_col_fb = "فایل دوم"
+        lbl_col_shared = "کامیت مشترک"
+        lbl_col_support = "نرخ هم‌تغییری"
+        lbl_col_jaccard = "شاخص ژاکارد"
+        lbl_col_signal = "نوع وابستگی"
+        lbl_dep_direct = "import مستقیم تخمینی"
+        lbl_dep_hidden = "وابستگی پنهان (بدون import مستقیم)"
+        lbl_all_files = "فهرست کامل فایل‌های منبع — توضیح شفاف امتیاز ریسک"
+        lbl_shown_suffix = "فایل نمایش داده شده"
+        lbl_search_ph = "جست‌وجو بر اساس مسیر فایل یا نوع ریسک..."
+        lbl_all_tiers = "همهٔ سطوح ریسک"
+        lbl_t_crit = "بحرانی (75–100)"
+        lbl_t_high = "بالا (50–74)"
+        lbl_t_mod = "متوسط (25–49)"
+        lbl_t_low = "پایین (0–24)"
+        lbl_all_langs = "همهٔ زبان‌ها"
+        lbl_expand_all = "باز کردن همهٔ توضیحات"
+        lbl_collapse_all = "بستن همهٔ توضیحات"
+        lbl_th_file = "فایل &#8597;"
+        lbl_th_lang = "زبان"
+        lbl_th_risk = "ریسک &#8597;"
+        lbl_th_tier = "سطح"
+        lbl_th_sloc = "خط کد &#8597;"
+        lbl_th_cc = "پیچیدگی &#8597;"
+        lbl_th_est = "ورودی/خروجی تخمینی*"
+        lbl_th_commits = "کامیت"
+        lbl_th_bugs = "رفع باگ"
+        lbl_th_churn = "تغییرات"
+        lbl_th_test = "تست"
+        lbl_th_issues = "ریسک‌های پیش‌بینی‌شده"
+        lbl_yes = "دارد"
+        lbl_no = "ندارد"
+        lbl_factor_heading = "سهم دقیق فاکتورها در امتیاز ریسک"
+        lbl_rec_heading = "پیشنهادهای عملی برای بهبود"
+        lbl_debt_heading = "نشانگرهای بدهی فنی:"
+    else:
+        page_title = f"CodePulse Report — {esc_project}"
+        hero_h1 = f"CodePulse Risk &amp; Health Report — {esc_project}"
+        hero_summary = html.escape(health.summary)
+        lbl_root = "Root:"
+        lbl_mode = "Mode:"
+        lbl_gen = "Generated:"
+        lbl_proj_health = "Project Health"
+        lbl_grade_pill = f"Grade {html.escape(health.grade)}"
+        lbl_sub_sloc = "SLOC-Weighted Health:"
+        lbl_sub_tail = "90th-Pct Hotspot Tail:"
+        lbl_sub_tests = "SLOC Test Backing:"
+        lbl_sub_hygiene = "Architecture &amp; Debt Hygiene:"
+        lbl_kpi_files = "Source Files / Tests"
+        lbl_kpi_tests_suffix = "tests"
+        lbl_kpi_sloc = "Total Code Lines (SLOC)"
+        lbl_kpi_hotspots = "Critical / High Hotspots"
+        lbl_kpi_high_suffix = "high"
+        lbl_kpi_test_cov = "SLOC Test Backing"
+        lbl_kpi_todos = "TODO / FIXME Markers"
+        chart1_header = ""
+        chart2_header = ""
+        chart3_header = ""
+        lbl_dep_prefix = "* Heuristic Coupling Estimate:"
+        lbl_cochange_title = "Temporal Co-Change Hotspots (Files Frequently Changing Together)"
+        lbl_col_fa = "File A"
+        lbl_col_fb = "File B"
+        lbl_col_shared = "Shared Commits"
+        lbl_col_support = "Support"
+        lbl_col_jaccard = "Jaccard"
+        lbl_col_signal = "Coupling Signal"
+        lbl_dep_direct = "Estimated direct import"
+        lbl_dep_hidden = "Hidden coupling (no direct import)"
+        lbl_all_files = "All Source Files — Explainable Risk Breakdown"
+        lbl_shown_suffix = "shown"
+        lbl_search_ph = "Filter by file path or predicted issue..."
+        lbl_all_tiers = "All Risk Tiers"
+        lbl_t_crit = "CRITICAL (75–100)"
+        lbl_t_high = "HIGH (50–74)"
+        lbl_t_mod = "MODERATE (25–49)"
+        lbl_t_low = "LOW (0–24)"
+        lbl_all_langs = "All Languages"
+        lbl_expand_all = "Expand All Explanations"
+        lbl_collapse_all = "Collapse All Explanations"
+        lbl_th_file = "File &#8597;"
+        lbl_th_lang = "Lang"
+        lbl_th_risk = "Risk &#8597;"
+        lbl_th_tier = "Tier"
+        lbl_th_sloc = "SLOC &#8597;"
+        lbl_th_cc = "CC &#8597;"
+        lbl_th_est = "Est. In / Out*"
+        lbl_th_commits = "Commits"
+        lbl_th_bugs = "Bug Fixes"
+        lbl_th_churn = "Churn"
+        lbl_th_test = "Test"
+        lbl_th_issues = "Predicted Future Trouble"
+        lbl_yes = "Yes"
+        lbl_no = "No"
+        lbl_factor_heading = "Score Factor Contributions"
+        lbl_rec_heading = "Practical Improvements"
+        lbl_debt_heading = "Debt Markers:"
+
     cochange_html = ""
     if has_git and report.git_summary.co_change_links:
         co_rows: list[str] = []
         for link in report.git_summary.co_change_links[:10]:
             dep_tag = (
-                '<span class="pill pill-info">Estimated direct import</span>'
+                f'<span class="pill pill-info">{lbl_dep_direct}</span>'
                 if link.has_estimated_direct_dependency
-                else '<span class="pill pill-warn">Hidden coupling (no direct import)</span>'
+                else f'<span class="pill pill-warn">{lbl_dep_hidden}</span>'
             )
             co_rows.append(
                 "<tr>"
-                f"<td><code>{html.escape(link.file_a)}</code></td>"
-                f"<td><code>{html.escape(link.file_b)}</code></td>"
-                f"<td class='num'>{link.shared_commits}</td>"
-                f"<td class='num'>{link.support_ratio * 100:.0f}%</td>"
-                f"<td class='num'>{link.jaccard_similarity:.2f}</td>"
+                f'<td><code dir="ltr">{html.escape(link.file_a)}</code></td>'
+                f'<td><code dir="ltr">{html.escape(link.file_b)}</code></td>'
+                f'<td class="num"><span dir="ltr">{link.shared_commits}</span></td>'
+                f'<td class="num"><span dir="ltr">{link.support_ratio * 100:.0f}%</span></td>'
+                f'<td class="num"><span dir="ltr">{link.jaccard_similarity:.2f}</span></td>'
                 f"<td>{dep_tag}</td>"
                 "</tr>"
             )
         cochange_html = f"""
     <section class="card" style="margin-top: 1.5rem;">
-      <h2 class="section-title">Temporal Co-Change Hotspots (Files Frequently Changing Together)</h2>
+      <h2 class="section-title">{lbl_cochange_title}</h2>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>File A</th>
-              <th>File B</th>
-              <th class="num">Shared Commits</th>
-              <th class="num">Support</th>
-              <th class="num">Jaccard</th>
-              <th>Coupling Signal</th>
+              <th>{lbl_col_fa}</th>
+              <th>{lbl_col_fb}</th>
+              <th class="num">{lbl_col_shared}</th>
+              <th class="num">{lbl_col_support}</th>
+              <th class="num">{lbl_col_jaccard}</th>
+              <th>{lbl_col_signal}</th>
             </tr>
           </thead>
           <tbody>
@@ -397,18 +713,17 @@ def write_html_report(
     </section>
 """
 
-    # Build file table rows with expandable explainability drawer
     languages_present = sorted({f.language for f in report.files})
     lang_options = "".join(
-        f'<option value="{html.escape(lang)}">{html.escape(lang)}</option>'
-        for lang in languages_present
+        f'<option value="{html.escape(lang_name)}">{html.escape(lang_name)}</option>'
+        for lang_name in languages_present
     )
 
     file_rows: list[str] = []
     git_headers = (
-        '<th class="num" data-sort="commits">Commits</th>'
-        '<th class="num" data-sort="bugs">Bug Fixes</th>'
-        '<th class="num" data-sort="churn">Churn</th>'
+        f'<th class="num" data-sort="commits">{lbl_th_commits} &#8597;</th>'
+        f'<th class="num" data-sort="bugs">{lbl_th_bugs} &#8597;</th>'
+        f'<th class="num" data-sort="churn">{lbl_th_churn} &#8597;</th>'
         if has_git
         else ""
     )
@@ -416,23 +731,24 @@ def write_html_report(
 
     for rank, fr in enumerate(report.files, start=1):
         tier_cls = f"tier-{fr.risk_tier.lower()}"
+        tier_display = _FA_TIER_LABELS[fr.risk_tier] if is_fa else fr.risk_tier
         issues_html = (
             " ".join(
-                f'<span class="archetype">{html.escape(tag)}</span>'
+                f'<span class="archetype">{html.escape(_FA_ARCHETYPES.get(tag, tag) if is_fa else tag)}</span>'
                 for tag in fr.predicted_issues
             )
             if fr.predicted_issues
             else '<span class="muted">—</span>'
         )
         test_html = (
-            f'<span class="test-yes" title="{html.escape(", ".join(fr.static.matching_test_files))}">Yes</span>'
+            f'<span class="test-yes" title="{html.escape(", ".join(fr.static.matching_test_files))}">{lbl_yes}</span>'
             if fr.static.has_matching_test
-            else '<span class="test-no">No</span>'
+            else f'<span class="test-no">{lbl_no}</span>'
         )
         git_cells = (
-            f'<td class="num">{fr.git.commit_count}</td>'
-            f'<td class="num">{fr.git.bug_fix_commits}</td>'
-            f'<td class="num">{fr.git.total_churn}</td>'
+            f'<td class="num"><span dir="ltr">{fr.git.commit_count}</span></td>'
+            f'<td class="num"><span dir="ltr">{fr.git.bug_fix_commits}</span></td>'
+            f'<td class="num"><span dir="ltr">{fr.git.total_churn}</span></td>'
             if has_git
             else ""
         )
@@ -444,20 +760,42 @@ def write_html_report(
             else ""
         )
 
-        factor_items = "".join(
-            "<li>"
-            f"<strong>+{fc.weighted_points:.1f} pts</strong> &mdash; "
-            f"{html.escape(fc.label)}: <code>{html.escape(fc.raw_value)}</code> "
-            f"<span class='muted'>(sub-score {fc.normalized_score:.0f}/100 &times; weight {fc.weight:.2f})</span>"
-            "</li>"
-            for fc in sorted(fr.factors, key=lambda item: item.weighted_points, reverse=True)
-            if fc.weighted_points >= 0.1
-        )
-        rec_items = "".join(f"<li>{html.escape(r)}</li>" for r in fr.recommendations)
+        if is_fa:
+            factor_items = "".join(
+                "<li>"
+                f'<strong dir="ltr">+{fc.weighted_points:.1f}</strong> امتیاز &mdash; '
+                f"{html.escape(_FA_FACTOR_LABELS.get(fc.key, fc.label))}: "
+                f'<code dir="ltr">{html.escape(fc.raw_value)}</code> '
+                f"<span class='muted'>(زیرشاخص {fc.normalized_score:.0f}/100 &times; وزن {fc.weight:.2f})</span>"
+                "</li>"
+                for fc in sorted(fr.factors, key=lambda item: item.weighted_points, reverse=True)
+                if fc.weighted_points >= 0.1
+            )
+            rec_items = "".join(f"<li>{rec}</li>" for rec in _fa_recommendations(fr, has_git, dep_pairs))
+            summary_label = (
+                f"نمایش جزئیات امتیاز ({fr.risk_score:.1f}/100) و پیشنهادهای بهبود برای "
+                f'<code dir="ltr">{html.escape(fr.rel_path)}</code>'
+            )
+        else:
+            factor_items = "".join(
+                "<li>"
+                f"<strong>+{fc.weighted_points:.1f} pts</strong> &mdash; "
+                f"{html.escape(fc.label)}: <code>{html.escape(fc.raw_value)}</code> "
+                f"<span class='muted'>(sub-score {fc.normalized_score:.0f}/100 &times; weight {fc.weight:.2f})</span>"
+                "</li>"
+                for fc in sorted(fr.factors, key=lambda item: item.weighted_points, reverse=True)
+                if fc.weighted_points >= 0.1
+            )
+            rec_items = "".join(f"<li>{html.escape(r)}</li>" for r in fr.recommendations)
+            summary_label = (
+                f"Explain score ({fr.risk_score:.1f}/100) &amp; recommended improvements for "
+                f"<code>{html.escape(fr.rel_path)}</code>"
+            )
+
         todo_items = (
-            "<p class='drawer-sub'><strong>Debt Markers:</strong> "
+            f"<p class='drawer-sub'><strong>{lbl_debt_heading}</strong> "
             + ", ".join(
-                f"<code>L{m.line} {html.escape(m.tag)}</code>: {html.escape(m.message)}"
+                f'<code dir="ltr">L{m.line} {html.escape(m.tag)}</code>: {html.escape(m.message)}'
                 for m in fr.static.todo_markers[:5]
             )
             + "</p>"
@@ -473,13 +811,13 @@ def write_html_report(
             f'data-sloc="{fr.static.code_lines}" '
             f'data-cc="{fr.static.cyclomatic_complexity}"{git_data_attrs}>'
             f'<td class="num">{rank}</td>'
-            f'<td><code>{html.escape(fr.rel_path)}</code></td>'
-            f'<td>{html.escape(fr.language)}</td>'
-            f'<td class="num"><strong>{fr.risk_score:.1f}</strong></td>'
-            f'<td><span class="tier-badge {tier_cls}">{fr.risk_tier}</span></td>'
-            f'<td class="num">{fr.static.code_lines}</td>'
-            f'<td class="num">{fr.static.cyclomatic_complexity}</td>'
-            f'<td class="num">~{fr.static.estimated_fan_in} / ~{fr.static.estimated_fan_out}</td>'
+            f'<td><code dir="ltr">{html.escape(fr.rel_path)}</code></td>'
+            f'<td><span dir="ltr">{html.escape(fr.language)}</span></td>'
+            f'<td class="num"><strong dir="ltr">{fr.risk_score:.1f}</strong></td>'
+            f'<td><span class="tier-badge {tier_cls}">{tier_display}</span></td>'
+            f'<td class="num"><span dir="ltr">{fr.static.code_lines}</span></td>'
+            f'<td class="num"><span dir="ltr">{fr.static.cyclomatic_complexity}</span></td>'
+            f'<td class="num"><span dir="ltr">~{fr.static.estimated_fan_in} / ~{fr.static.estimated_fan_out}</span></td>'
             f"{git_cells}"
             f"<td>{test_html}</td>"
             f"<td>{issues_html}</td>"
@@ -487,10 +825,10 @@ def write_html_report(
             f'<tr class="detail-row" data-parent-path="{html.escape(fr.rel_path.lower())}">'
             f'<td colspan="{col_span}" class="detail-cell">'
             "<details>"
-            f"<summary>Explain score ({fr.risk_score:.1f}/100) &amp; recommended improvements for <code>{html.escape(fr.rel_path)}</code></summary>"
+            f"<summary>{summary_label}</summary>"
             '<div class="drawer-grid">'
-            f"<div><h4>Score Factor Contributions</h4><ul>{factor_items}</ul>{todo_items}</div>"
-            f"<div><h4>Practical Improvements</h4><ul>{rec_items}</ul></div>"
+            f"<div><h4>{lbl_factor_heading}</h4><ul>{factor_items}</ul>{todo_items}</div>"
+            f"<div><h4>{lbl_rec_heading}</h4><ul>{rec_items}</ul></div>"
             "</div>"
             "</details>"
             "</td>"
@@ -498,11 +836,11 @@ def write_html_report(
         )
 
     page_html = f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="{html_lang_attr}" dir="{html_dir_attr}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CodePulse Report — {esc_project}</title>
+  <title>{page_title}</title>
   <style>
     :root {{
       --bg: #f1f5f9;
@@ -515,12 +853,13 @@ def write_html_report(
     * {{ box-sizing: border-box; }}
     body {{
       margin: 0; padding: 1.5rem; background: var(--bg); color: var(--text);
-      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; line-height: 1.5;
+      font-family: {font_family}; line-height: 1.6;
     }}
     code {{
       font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
-      font-size: 0.86em; background: #f8fafc; padding: 0.1rem 0.35rem;
+      font-size: 0.85em; background: #f8fafc; padding: 0.1rem 0.35rem;
       border-radius: 4px; border: 1px solid #e2e8f0;
+      direction: ltr; unicode-bidi: isolate; display: inline-block;
     }}
     .container {{ max-width: 1320px; margin: 0 auto; }}
     .hero {{
@@ -529,17 +868,17 @@ def write_html_report(
       display: flex; flex-wrap: wrap; justify-content: space-between;
       align-items: center; gap: 1.25rem; box-shadow: 0 4px 14px rgba(15, 23, 42, 0.14);
     }}
-    .hero h1 {{ margin: 0; font-size: 1.55rem; letter-spacing: -0.01em; }}
+    .hero h1 {{ margin: 0; font-size: 1.5rem; letter-spacing: -0.01em; }}
     .hero-meta {{ color: #cbd5e1; font-size: 0.88rem; margin-top: 0.35rem; }}
     .health-box {{
       display: flex; align-items: center; gap: 1rem;
       background: rgba(255, 255, 255, 0.08); padding: 0.85rem 1.25rem;
       border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.14);
     }}
-    .health-score {{ font-size: 2.1rem; font-weight: 800; line-height: 1; }}
+    .health-score {{ font-size: 2.1rem; font-weight: 800; line-height: 1; direction: ltr; }}
     .grade-pill {{
       background: {grade_bg}; color: #ffffff; font-weight: 800;
-      font-size: 1.2rem; padding: 0.35rem 0.75rem; border-radius: 8px;
+      font-size: 1.15rem; padding: 0.35rem 0.8rem; border-radius: 8px;
     }}
     .kpi-grid {{
       display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
@@ -549,7 +888,7 @@ def write_html_report(
       background: var(--card); border: 1px solid var(--border);
       border-radius: 10px; padding: 0.95rem 1.1rem;
     }}
-    .kpi-label {{ color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }}
+    .kpi-label {{ color: var(--muted); font-size: 0.8rem; }}
     .kpi-val {{ font-size: 1.45rem; font-weight: 700; margin-top: 0.2rem; }}
     .charts-grid {{
       display: grid; grid-template-columns: 1.15fr 0.85fr;
@@ -563,7 +902,10 @@ def write_html_report(
       border-radius: 12px; padding: 1.25rem 1.4rem;
       box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
     }}
-    .chart-box svg {{ width: 100%; height: auto; display: block; }}
+    .chart-heading {{
+      margin: 0 0 0.7rem 0; font-size: 1.02rem; color: #0f172a;
+    }}
+    .chart-box svg {{ width: 100%; height: auto; display: block; direction: ltr; }}
     .section-title {{ margin: 0 0 0.9rem 0; font-size: 1.1rem; color: #0f172a; }}
     .note-banner {{
       margin-top: 1rem; padding: 0.75rem 1rem; background: #f0f9ff;
@@ -575,7 +917,7 @@ def write_html_report(
     }}
     .filters input, .filters select, .btn-toggle {{
       padding: 0.45rem 0.75rem; border: 1px solid #cbd5e1; border-radius: 7px;
-      font-size: 0.9rem; background: #ffffff; color: #0f172a;
+      font-size: 0.9rem; background: #ffffff; color: #0f172a; font-family: inherit;
     }}
     .btn-toggle {{ cursor: pointer; font-weight: 600; background: #f8fafc; }}
     .btn-toggle:hover {{ background: #e2e8f0; }}
@@ -589,15 +931,15 @@ def write_html_report(
       background: #ffffff; border: 1px solid var(--border); border-radius: 9px;
       padding: 0.65rem 0.95rem; font-size: 0.84rem;
     }}
-    .bar-track {{ height: 6px; background: #e2e8f0; border-radius: 999px; margin-top: 0.35rem; overflow: hidden; }}
+    .bar-track {{ height: 6px; background: #e2e8f0; border-radius: 999px; margin-top: 0.35rem; overflow: hidden; direction: ltr; }}
     .bar-fill {{ height: 100%; background: #0284c7; border-radius: 999px; }}
     .filters input {{ min-width: 240px; flex: 1; }}
     .table-wrap {{ overflow-x: auto; }}
     table {{ width: 100%; border-collapse: collapse; font-size: 0.88rem; }}
-    th, td {{ padding: 0.55rem 0.65rem; text-align: left; border-bottom: 1px solid #e2e8f0; }}
+    th, td {{ padding: 0.55rem 0.65rem; text-align: {text_align}; border-bottom: 1px solid #e2e8f0; }}
     th {{ background: #f8fafc; color: #334155; font-weight: 600; white-space: nowrap; }}
-    th.num, td.num {{ text-align: right; font-variant-numeric: tabular-nums; }}
-    .detail-cell {{ background: #fcfdff; padding: 0.25rem 0.85rem 0.65rem 2.2rem; border-bottom: 2px solid #e2e8f0; }}
+    th.num, td.num {{ text-align: {num_align}; font-variant-numeric: tabular-nums; }}
+    .detail-cell {{ background: #fcfdff; padding: {detail_padding}; border-bottom: 2px solid #e2e8f0; }}
     details summary {{ cursor: pointer; color: #0369a1; font-size: 0.84rem; font-weight: 600; padding: 0.2rem 0; }}
     .drawer-grid {{
       display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem;
@@ -605,10 +947,10 @@ def write_html_report(
     }}
     @media (max-width: 820px) {{ .drawer-grid {{ grid-template-columns: 1fr; }} }}
     .drawer-grid h4 {{ margin: 0.2rem 0 0.4rem 0; color: #1e293b; font-size: 0.88rem; }}
-    .drawer-grid ul {{ margin: 0; padding-left: 1.2rem; }}
-    .drawer-grid li {{ margin-bottom: 0.3rem; }}
+    .drawer-grid ul {{ margin: 0; {ul_padding} }}
+    .drawer-grid li {{ margin-bottom: 0.35rem; }}
     .tier-badge {{
-      display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px;
+      display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px;
       font-size: 0.75rem; font-weight: 700;
     }}
     .tier-critical {{ background: #fee2e2; color: #991b1b; }}
@@ -617,7 +959,7 @@ def write_html_report(
     .tier-low {{ background: #dcfce7; color: #166534; }}
     .archetype {{
       display: inline-block; background: #eef2ff; color: #3730a3;
-      border: 1px solid #c7d2fe; border-radius: 5px; padding: 0.1rem 0.4rem;
+      border: 1px solid #c7d2fe; border-radius: 5px; padding: 0.1rem 0.45rem;
       font-size: 0.75rem; margin: 0.1rem 0.15rem 0.1rem 0;
     }}
     .pill {{ display: inline-block; padding: 0.15rem 0.5rem; border-radius: 5px; font-size: 0.76rem; font-weight: 600; }}
@@ -632,118 +974,121 @@ def write_html_report(
   <div class="container">
     <header class="hero">
       <div>
-        <h1>CodePulse Risk &amp; Health Report — {esc_project}</h1>
+        <h1>{hero_h1}</h1>
         <div class="hero-meta">
-          Root: <code style="background:rgba(255,255,255,0.12);color:#e2e8f0;border:none;">{esc_root}</code>
-          &bull; Mode: {html.escape(mode_badge)}
-          &bull; Generated: {esc_gen}
+          {lbl_root} <code dir="ltr" style="background:rgba(255,255,255,0.12);color:#e2e8f0;border:none;">{esc_root}</code>
+          &bull; {lbl_mode} {html.escape(mode_badge)}
+          &bull; {lbl_gen} <span dir="ltr">{esc_gen}</span>
         </div>
         <div class="hero-meta" style="margin-top:0.4rem;color:#e2e8f0;">
-          {html.escape(health.summary)}
+          {hero_summary}
         </div>
       </div>
       <div class="health-box">
         <div>
-          <div style="font-size:0.78rem;text-transform:uppercase;color:#cbd5e1;">Project Health</div>
+          <div style="font-size:0.78rem;color:#cbd5e1;">{lbl_proj_health}</div>
           <div class="health-score">{h_score:.1f}<span style="font-size:1rem;font-weight:400;color:#cbd5e1;"> / 100</span></div>
         </div>
-        <div class="grade-pill">Grade {html.escape(health.grade)}</div>
+        <div class="grade-pill">{lbl_grade_pill}</div>
       </div>
     </header>
 
     <section class="subhealth-strip">
       <div class="subhealth-item">
-        <div><strong>SLOC-Weighted Health:</strong> {health.sloc_weighted_health:.1f} / 100</div>
+        <div><strong>{lbl_sub_sloc}</strong> <span dir="ltr">{health.sloc_weighted_health:.1f} / 100</span></div>
         <div class="bar-track"><div class="bar-fill" style="width:{health.sloc_weighted_health:.1f}%;"></div></div>
       </div>
       <div class="subhealth-item">
-        <div><strong>90th-Pct Hotspot Tail:</strong> {health.hotspot_tail_health:.1f} / 100</div>
+        <div><strong>{lbl_sub_tail}</strong> <span dir="ltr">{health.hotspot_tail_health:.1f} / 100</span></div>
         <div class="bar-track"><div class="bar-fill" style="width:{health.hotspot_tail_health:.1f}%;"></div></div>
       </div>
       <div class="subhealth-item">
-        <div><strong>SLOC Test Backing:</strong> {health.test_coverage_presence:.1f}%</div>
+        <div><strong>{lbl_sub_tests}</strong> <span dir="ltr">{health.test_coverage_presence:.1f}%</span></div>
         <div class="bar-track"><div class="bar-fill" style="width:{health.test_coverage_presence:.1f}%;"></div></div>
       </div>
       <div class="subhealth-item">
-        <div><strong>Architecture &amp; Debt Hygiene:</strong> {health.architecture_hygiene:.1f} / 100</div>
+        <div><strong>{lbl_sub_hygiene}</strong> <span dir="ltr">{health.architecture_hygiene:.1f} / 100</span></div>
         <div class="bar-track"><div class="bar-fill" style="width:{health.architecture_hygiene:.1f}%;"></div></div>
       </div>
     </section>
 
     <section class="kpi-grid">
       <div class="kpi">
-        <div class="kpi-label">Source Files / Tests</div>
-        <div class="kpi-val">{len(report.files)} <span class="muted" style="font-size:1rem;">/ {report.test_files_count} tests</span></div>
+        <div class="kpi-label">{lbl_kpi_files}</div>
+        <div class="kpi-val">{len(report.files)} <span class="muted" style="font-size:1rem;">/ {report.test_files_count} {lbl_kpi_tests_suffix}</span></div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">Total Code Lines (SLOC)</div>
-        <div class="kpi-val">{total_sloc:,}</div>
+        <div class="kpi-label">{lbl_kpi_sloc}</div>
+        <div class="kpi-val"><span dir="ltr">{total_sloc:,}</span></div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">Critical / High Hotspots</div>
-        <div class="kpi-val" style="color:#dc2626;">{crit_n} <span style="color:#ea580c;font-size:1.05rem;">(+{high_n} high)</span></div>
+        <div class="kpi-label">{lbl_kpi_hotspots}</div>
+        <div class="kpi-val" style="color:#dc2626;">{crit_n} <span style="color:#ea580c;font-size:1.05rem;">(+{high_n} {lbl_kpi_high_suffix})</span></div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">SLOC Test Backing</div>
-        <div class="kpi-val">{health.test_coverage_presence:.1f}%</div>
+        <div class="kpi-label">{lbl_kpi_test_cov}</div>
+        <div class="kpi-val"><span dir="ltr">{health.test_coverage_presence:.1f}%</span></div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">TODO / FIXME Markers</div>
+        <div class="kpi-label">{lbl_kpi_todos}</div>
         <div class="kpi-val">{total_todos}</div>
       </div>
     </section>
 
     <section class="charts-grid">
       <div class="card chart-box">
+        {chart1_header}
         {svg_breakdown}
       </div>
       <div class="card chart-box">
+        {chart2_header}
         {svg_matrix}
       </div>
     </section>
 
     <section class="card chart-box" style="margin-top: 1.15rem;">
+      {chart3_header}
       {svg_overview}
     </section>
 
     <div class="note-banner">
-      <strong>* Heuristic Coupling Estimate:</strong> {esc_dep_note}
+      <strong>{lbl_dep_prefix}</strong> {esc_dep_note}
     </div>
 
     {cochange_html}
 
     <section class="card" style="margin-top: 1.5rem;">
-      <h2 class="section-title">All Source Files — Explainable Risk Breakdown (<span id="shown-count">{len(report.files)}</span> shown)</h2>
+      <h2 class="section-title">{lbl_all_files} (<span id="shown-count">{len(report.files)}</span> {lbl_shown_suffix})</h2>
       <div class="filters">
-        <input type="search" id="search-input" placeholder="Filter by file path or predicted issue..." aria-label="Filter files">
+        <input type="search" id="search-input" placeholder="{lbl_search_ph}" aria-label="Filter files">
         <select id="tier-filter" aria-label="Filter by risk tier">
-          <option value="ALL">All Risk Tiers</option>
-          <option value="CRITICAL">CRITICAL (75–100)</option>
-          <option value="HIGH">HIGH (50–74)</option>
-          <option value="MODERATE">MODERATE (25–49)</option>
-          <option value="LOW">LOW (0–24)</option>
+          <option value="ALL">{lbl_all_tiers}</option>
+          <option value="CRITICAL">{lbl_t_crit}</option>
+          <option value="HIGH">{lbl_t_high}</option>
+          <option value="MODERATE">{lbl_t_mod}</option>
+          <option value="LOW">{lbl_t_low}</option>
         </select>
         <select id="lang-filter" aria-label="Filter by language">
-          <option value="ALL">All Languages</option>
+          <option value="ALL">{lbl_all_langs}</option>
           {lang_options}
         </select>
-        <button type="button" id="toggle-details-btn" class="btn-toggle">Expand All Explanations</button>
+        <button type="button" id="toggle-details-btn" class="btn-toggle">{lbl_expand_all}</button>
       </div>
       <div class="table-wrap">
         <table id="files-table">
           <thead>
             <tr>
               <th class="num">#</th>
-              <th data-sort="path" title="Click to sort by file path">File &#8597;</th>
-              <th>Lang</th>
-              <th class="num" data-sort="score" title="Click to sort by risk score">Risk &#8597;</th>
-              <th>Tier</th>
-              <th class="num" data-sort="sloc" title="Click to sort by code lines">SLOC &#8597;</th>
-              <th class="num" data-sort="cc" title="Click to sort by cyclomatic complexity">CC &#8597;</th>
-              <th class="num">Est. In / Out*</th>
+              <th data-sort="path">{lbl_th_file}</th>
+              <th>{lbl_th_lang}</th>
+              <th class="num" data-sort="score">{lbl_th_risk}</th>
+              <th>{lbl_th_tier}</th>
+              <th class="num" data-sort="sloc">{lbl_th_sloc}</th>
+              <th class="num" data-sort="cc">{lbl_th_cc}</th>
+              <th class="num">{lbl_th_est}</th>
               {git_headers}
-              <th>Test</th>
-              <th>Predicted Future Trouble</th>
+              <th>{lbl_th_test}</th>
+              <th>{lbl_th_issues}</th>
             </tr>
           </thead>
           <tbody>
@@ -792,13 +1137,15 @@ def write_html_report(
 
       var toggleBtn = document.getElementById('toggle-details-btn');
       var allExpanded = false;
+      var expandText = {lbl_expand_all!r};
+      var collapseText = {lbl_collapse_all!r};
       if (toggleBtn) {{
         toggleBtn.addEventListener('click', function () {{
           allExpanded = !allExpanded;
           document.querySelectorAll('#files-table details').forEach(function (d) {{
             d.open = allExpanded;
           }});
-          toggleBtn.textContent = allExpanded ? 'Collapse All Explanations' : 'Expand All Explanations';
+          toggleBtn.textContent = allExpanded ? collapseText : expandText;
         }});
       }}
 
